@@ -1,0 +1,67 @@
+# docker-compose.yml
+# Runs all three services together: frontend, backend, MCP server.
+# For local development: docker-compose up
+# For production: use the individual Dockerfiles with your orchestrator.
+
+version: "3.9"
+
+services:
+
+  # ── Confluence MCP Server ────────────────────────────────────────────────────
+  # mcp-atlassian: exposes a REST bridge for Confluence page fetching.
+  # Source: https://github.com/sooperset/mcp-atlassian
+  mcp-confluence:
+    image: ghcr.io/sooperset/mcp-atlassian:latest
+    container_name: repo-gen-mcp
+    environment:
+      CONFLUENCE_URL: ${CONFLUENCE_BASE_URL}
+      CONFLUENCE_USERNAME: ${CONFLUENCE_USERNAME}
+      CONFLUENCE_API_TOKEN: ${CONFLUENCE_API_TOKEN}
+      # Transport mode: http exposes a REST bridge on port 3000
+      MCP_TRANSPORT: http
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── FastAPI Backend ───────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: repo-gen-backend
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      MCP_SERVER_URL: http://mcp-confluence:3000
+      CONFLUENCE_BASE_URL: ${CONFLUENCE_BASE_URL}
+      CORS_ORIGINS: http://localhost:5173,http://localhost:3001
+    ports:
+      - "8000:8000"
+    volumes:
+      # Mount output directory so generated repos land on the host filesystem
+      - ${OUTPUT_BASE_DIR:-~/projects}:/output
+    depends_on:
+      mcp-confluence:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── React Frontend ────────────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: repo-gen-frontend
+    environment:
+      VITE_API_URL: http://localhost:8000
+    ports:
+      - "5173:80"
+    depends_on:
+      backend:
+        condition: service_healthy
